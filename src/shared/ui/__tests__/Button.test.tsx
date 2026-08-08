@@ -1,0 +1,1 @@
+import { render } from '@testing-library/react-native'; import { Button } from '../Button'; test('renders button label',()=>{const {getByText}=render(<Button title="Continuer" onPress={()=>{}}/>);expect(getByText('Continuer')).toBeTruthy();});

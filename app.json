@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "Niamey Services",
+    "slug": "niamey-services",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "niameyservices",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#F6F8FB",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.example.niameyservices"
+    },
+    "android": {
+      "package": "com.example.niameyservices",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B1220"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Niamey Services utilise votre position pour le suivi des missions."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#0B1220"
+        }
+      ],
+      "expo-secure-store",
+      "expo-audio"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

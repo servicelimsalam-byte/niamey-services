@@ -1,0 +1,2 @@
+import { View } from 'react-native'; import { AppText } from './AppText'; import { colors, radius, spacing } from '../theme/tokens';
+export function StatusPill({label,tone='info'}:{label:string;tone?:'info'|'success'|'warning'|'danger'}){const map={info:colors.info,success:colors.success,warning:colors.warning,danger:colors.danger};return <View style={{alignSelf:'flex-start',paddingHorizontal:spacing.sm,paddingVertical:5,borderRadius:radius.pill,backgroundColor:map[tone]+'18'}}><AppText variant="caption" style={{color:map[tone],fontWeight:'700'}}>{label}</AppText></View>}
