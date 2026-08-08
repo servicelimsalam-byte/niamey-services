@@ -1,7 +1,7 @@
 import { Stack, Redirect, useSegments } from 'expo-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { useSession } from '@/features/auth/auth.hooks';
+import { useSession, useProfile } from '@/features/auth/auth.hooks';
 import { useHydrateConfig } from '@/features/config/config.hooks';
 import { ThemeProvider } from '@/shared/theme/ThemeProvider';
 import { colors } from '@/shared/theme/tokens';
@@ -15,6 +15,28 @@ function AppHydrator({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * Cloisonnement des rôles au niveau navigation : un utilisateur ne peut pas
+ * accéder à un espace qui n'est pas le sien, même en connaissant la route
+ * (/admin/*, /provider/*). La protection reste complétée par RLS/RPC côté
+ * Supabase — ce guard est une barrière UX, pas une mesure de sécurité.
+ */
+function RoleGuard({ children }: { children: React.ReactNode }) {
+  const { profile, isLoading: profileLoading } = useProfile();
+  const segments = useSegments();
+
+  // Attente du profil (évite d'afficher un espace interdit le temps du fetch).
+  if (profileLoading && !profile) return null;
+
+  const role = profile?.role ?? null;
+  const first = segments[0];
+
+  if (first === 'admin' && role !== 'admin') return <Redirect href="/(tabs)" />;
+  if (first === 'provider' && role !== 'provider') return <Redirect href="/(tabs)" />;
+
+  return <>{children}</>;
+}
+
 function RootNavigator() {
   const { isAuthenticated, isLoading } = useSession();
   const segments = useSegments();
@@ -25,9 +47,12 @@ function RootNavigator() {
   if (!isAuthenticated && !inAuthGroup) return <Redirect href="/auth/sign-in" />;
   if (isAuthenticated && inAuthGroup) return <Redirect href="/(tabs)" />;
 
-  return (
+  const stack = (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.canvas } }} />
   );
+
+  if (isAuthenticated) return <RoleGuard>{stack}</RoleGuard>;
+  return stack;
 }
 
 export default function RootLayout() {

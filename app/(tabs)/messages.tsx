@@ -10,6 +10,7 @@ import { ErrorView } from '@/shared/ui/StateView';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { SkeletonList } from '@/shared/ui/Skeleton';
 import { useConversations, useArchiveConversation } from '@/features/messaging/messaging.hooks';
+import { useConversationPreview } from '@/features/messaging/hooks/useConversationPreview';
 import { REQUEST_STATUS_LABELS, REQUEST_STATUS_TONES } from '@/shared/lib/status';
 import { timeAgo, formatXof } from '@/shared/lib/format';
 import { getErrorMessage } from '@/shared/lib/errors';
@@ -17,6 +18,82 @@ import type { ConversationSummary } from '@/infrastructure/supabase/types';
 import { alpha, colors, radius, spacing } from '@/shared/theme/tokens';
 
 const ACTIVE_STATUSES = new Set(['assigned', 'in_progress', 'accepted', 'quoted', 'submitted']);
+
+function ConversationRow({
+  conversation,
+  onOpen,
+  onToggleArchive,
+}: {
+  conversation: ConversationSummary;
+  onOpen: () => void;
+  onToggleArchive: () => void;
+}) {
+  const c = conversation;
+  const active = ACTIVE_STATUSES.has(c.status);
+  const preview = useConversationPreview(c);
+  const previewText =
+    preview ??
+    (c.last_message_media_type
+      ? `[${c.last_message_media_type === 'voice' ? 'Message vocal' : c.last_message_media_type}]`
+      : 'Message chiffré');
+
+  return (
+    <View style={styles.rowWrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Conversation avec ${c.other_name ?? 'inconnu'} — ${c.service_name}`}
+        onPress={onOpen}
+        style={({ pressed }) => [styles.row, pressed && { opacity: 0.7, transform: [{ scale: 0.99 }] }]}
+      >
+        <View style={styles.avatarWrap}>
+          <Avatar name={c.other_name ?? '?'} size={52} />
+          {active ? <View style={styles.activeDot} accessibilityLabel="Mission active" /> : null}
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <View style={styles.rowTop}>
+            <AppText variant="body" weight="700" numberOfLines={1} style={{ flex: 1 }}>
+              {c.other_name ?? 'Prestataire'}
+            </AppText>
+            <AppText variant="caption" muted>
+              {c.last_message_at ? timeAgo(c.last_message_at) : '—'}
+            </AppText>
+          </View>
+          <View style={styles.rowSub}>
+            <StatusPill label={REQUEST_STATUS_LABELS[c.status]} tone={REQUEST_STATUS_TONES[c.status]} />
+            <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1 }}>
+              {previewText}
+            </AppText>
+          </View>
+          <View style={styles.rowMeta}>
+            <AppText variant="caption" muted numberOfLines={1}>
+              {c.service_name}
+              {c.quoted_amount ? ` · ${formatXof(c.quoted_amount)}` : ''}
+            </AppText>
+            {c.unread_count > 0 ? (
+              <View style={styles.unreadBadge} accessibilityLabel={`${c.unread_count} non lus`}>
+                <AppText variant="caption" weight="800" style={{ color: colors.surface }}>
+                  {c.unread_count}
+                </AppText>
+              </View>
+            ) : null}
+          </View>
+        </View>
+        <View style={styles.rowRight}>
+          <Icon name="ChevronRight" size={18} color={colors.muted} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={c.archived ? 'Désarchiver la conversation' : 'Archiver la conversation'}
+            onPress={onToggleArchive}
+            hitSlop={10}
+            style={styles.archiveBtn}
+          >
+            <Icon name={c.archived ? 'ArchiveRestore' : 'Archive'} size={18} color={colors.muted} />
+          </Pressable>
+        </View>
+      </Pressable>
+    </View>
+  );
+}
 
 export default function MessagesScreen() {
   const router = useRouter();
@@ -34,8 +111,8 @@ export default function MessagesScreen() {
       (c) =>
         c.other_name?.toLowerCase().includes(q) ||
         c.service_name?.toLowerCase().includes(q) ||
-        c.last_message_body?.toLowerCase().includes(q) ||
-        c.pickup_address?.toLowerCase().includes(q),
+        c.pickup_address?.toLowerCase().includes(q) ||
+        (c.last_message_body ?? '').toLowerCase().includes(q),
     );
   }, [data, tab, query]);
 
@@ -122,71 +199,14 @@ export default function MessagesScreen() {
         )
       ) : null}
 
-      {filtered.map((c) => {
-        const active = ACTIVE_STATUSES.has(c.status);
-        return (
-          <View key={c.mission_id} style={styles.rowWrap}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Conversation avec ${c.other_name ?? 'inconnu'} — ${c.service_name}`}
-              onPress={() => router.push({ pathname: '/message/[id]', params: { id: c.mission_id } })}
-              style={({ pressed }) => [styles.row, pressed && { opacity: 0.7, transform: [{ scale: 0.99 }] }]}
-            >
-              <View style={styles.avatarWrap}>
-                <Avatar name={c.other_name ?? '?'} size={52} />
-                {active ? <View style={styles.activeDot} accessibilityLabel="Mission active" /> : null}
-              </View>
-              <View style={{ flex: 1, gap: 2 }}>
-                <View style={styles.rowTop}>
-                  <AppText variant="body" weight="700" numberOfLines={1} style={{ flex: 1 }}>
-                    {c.other_name ?? 'Prestataire'}
-                  </AppText>
-                  <AppText variant="caption" muted>
-                    {c.last_message_at ? timeAgo(c.last_message_at) : '—'}
-                  </AppText>
-                </View>
-                <View style={styles.rowSub}>
-                  <StatusPill
-                    label={REQUEST_STATUS_LABELS[c.status]}
-                    tone={REQUEST_STATUS_TONES[c.status]}
-                  />
-                  <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1 }}>
-                    {c.last_message_body ?? c.service_name}
-                  </AppText>
-                </View>
-                <View style={styles.rowMeta}>
-                  <AppText variant="caption" muted numberOfLines={1}>
-                    {c.service_name}
-                    {c.quoted_amount ? ` · ${formatXof(c.quoted_amount)}` : ''}
-                  </AppText>
-                  {c.unread_count > 0 ? (
-                    <View style={styles.unreadBadge} accessibilityLabel={`${c.unread_count} non lus`}>
-                      <AppText variant="caption" weight="800" style={{ color: colors.surface }}>
-                        {c.unread_count}
-                      </AppText>
-                    </View>
-                  ) : null}
-                </View>
-              </View>
-              <View style={styles.rowRight}>
-                <Icon name="ChevronRight" size={18} color={colors.muted} />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={c.archived ? 'Désarchiver la conversation' : 'Archiver la conversation'}
-                  onPress={(e) => {
-                    e.stopPropagation();
-                    toggleArchive(c);
-                  }}
-                  hitSlop={10}
-                  style={styles.archiveBtn}
-                >
-                  <Icon name={c.archived ? 'ArchiveRestore' : 'Archive'} size={18} color={colors.muted} />
-                </Pressable>
-              </View>
-            </Pressable>
-          </View>
-        );
-      })}
+      {filtered.map((c) => (
+        <ConversationRow
+          key={c.mission_id}
+          conversation={c}
+          onOpen={() => router.push({ pathname: '/message/[id]', params: { id: c.mission_id } })}
+          onToggleArchive={() => toggleArchive(c)}
+        />
+      ))}
     </Screen>
   );
 }
@@ -211,12 +231,7 @@ const styles = StyleSheet.create({
     padding: 3,
     gap: 2,
   },
-  tab: {
-    flex: 1,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.sm,
-    alignItems: 'center',
-  },
+  tab: { flex: 1, paddingVertical: spacing.sm, borderRadius: radius.sm, alignItems: 'center' },
   tabActive: { backgroundColor: colors.primarySoft },
   searchWrap: {
     flexDirection: 'row',

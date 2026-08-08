@@ -2,13 +2,16 @@ import { supabase } from '@/infrastructure/supabase/client';
 import {
   archiveConversation,
   deleteMessage,
+  deleteMessages,
   editMessage,
   getMessages,
+  getMissionPubkeys,
   listConversations,
   markConversationRead,
-  searchConversation,
+  searchMessagesLocally,
   sendMessage,
   setConversationMuted,
+  setPublicKey,
 } from '../messaging.service';
 
 jest.mock('@/infrastructure/supabase/client', () => {
@@ -43,46 +46,72 @@ describe('messaging service RPCs', () => {
     });
   });
 
-  test('sendMessage sends a text message with reply reference', async () => {
-    mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-2', body: 'Bonjour' }, error: null });
-    await sendMessage({ missionId: 'm-1', body: 'Bonjour', replyToId: 'msg-1' });
+  test('sendMessage sends an encrypted text message (E2EE)', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({
+      data: { id: 'msg-2', body_ciphertext: 'abc', body_iv: 'def' },
+      error: null,
+    });
+    await sendMessage({
+      missionId: 'm-1',
+      bodyCiphertext: 'abc',
+      bodyIv: 'def',
+      replyToId: 'msg-1',
+    });
     expect(mockSupabase.rpc).toHaveBeenCalledWith('send_message', {
       p_mission_id: 'm-1',
-      p_body: 'Bonjour',
+      p_body: null,
+      p_body_ciphertext: 'abc',
+      p_body_iv: 'def',
       p_reply_to_id: 'msg-1',
       p_media_type: null,
       p_media_url: null,
       p_media_name: null,
       p_media_size: null,
       p_voice_duration: null,
+      p_media_key_enc: null,
+      p_media_iv: null,
     });
   });
 
-  test('sendMessage supports voice media', async () => {
+  test('sendMessage supports voice media with wrapped file key', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-3' }, error: null });
     await sendMessage({
       missionId: 'm-1',
-      body: null,
+      bodyCiphertext: null,
+      bodyIv: null,
       mediaType: 'voice',
-      mediaUrl: 'https://cdn/voice.m4a',
+      mediaUrl: 'm-1/uuid.enc',
+      mediaName: 'voice.m4a',
+      mediaSize: 4096,
       voiceDuration: 12.5,
+      mediaKeyEnc: 'wrapped',
+      mediaIv: 'iv',
     });
     expect(mockSupabase.rpc).toHaveBeenCalledWith('send_message', {
       p_mission_id: 'm-1',
       p_body: null,
+      p_body_ciphertext: null,
+      p_body_iv: null,
       p_reply_to_id: null,
       p_media_type: 'voice',
-      p_media_url: 'https://cdn/voice.m4a',
-      p_media_name: null,
-      p_media_size: null,
+      p_media_url: 'm-1/uuid.enc',
+      p_media_name: 'voice.m4a',
+      p_media_size: 4096,
       p_voice_duration: 12.5,
+      p_media_key_enc: 'wrapped',
+      p_media_iv: 'iv',
     });
   });
 
-  test('editMessage calls the edit RPC', async () => {
-    mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-1', body: 'Corrigé' }, error: null });
-    await editMessage('msg-1', 'Corrigé');
-    expect(mockSupabase.rpc).toHaveBeenCalledWith('edit_message', { p_message_id: 'msg-1', p_body: 'Corrigé' });
+  test('editMessage sends encrypted body (new signature)', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-1', body_ciphertext: 'x', body_iv: 'y' }, error: null });
+    await editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y' });
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('edit_message', {
+      p_message_id: 'msg-1',
+      p_body: null,
+      p_body_ciphertext: 'x',
+      p_body_iv: 'y',
+    });
   });
 
   test('deleteMessage defaults to "me" mode', async () => {
@@ -91,10 +120,30 @@ describe('messaging service RPCs', () => {
     expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_message', { p_message_id: 'msg-1', p_mode: 'me' });
   });
 
-  test('deleteMessage supports "all" mode', async () => {
+  test('deleteMessages is a single batch RPC call', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: null });
-    await deleteMessage('msg-1', 'all');
-    expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_message', { p_message_id: 'msg-1', p_mode: 'all' });
+    await deleteMessages(['a', 'b', 'c'], 'all');
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_messages', { p_ids: ['a', 'b', 'c'], p_mode: 'all' });
+  });
+
+  test('deleteMessages skips empty batches', async () => {
+    await deleteMessages([]);
+    expect(mockSupabase.rpc).not.toHaveBeenCalled();
+  });
+
+  test('setPublicKey calls the RPC with the base64 public key', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: null });
+    await setPublicKey('A'.repeat(43));
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('set_public_key', { p_key: 'A'.repeat(43) });
+  });
+
+  test('getMissionPubkeys returns participant public keys', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({
+      data: [{ user_id: 'u1', public_key: 'k1' }],
+      error: null,
+    });
+    await expect(getMissionPubkeys('m-1')).resolves.toEqual([{ user_id: 'u1', public_key: 'k1' }]);
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('get_mission_pubkeys', { p_mission_id: 'm-1' });
   });
 
   test('archiveConversation archives and unarchives', async () => {
@@ -113,18 +162,21 @@ describe('messaging service RPCs', () => {
     expect(mockSupabase.rpc).toHaveBeenCalledWith('set_conversation_muted', { p_mission_id: 'm-1', p_muted: true });
   });
 
-  test('searchConversation passes the query', async () => {
-    mockSupabase.rpc.mockResolvedValueOnce({ data: [{ id: 'msg-9' }], error: null });
-    await searchConversation('m-1', 'livraison');
-    expect(mockSupabase.rpc).toHaveBeenCalledWith('search_conversation', {
-      p_mission_id: 'm-1',
-      p_query: 'livraison',
-      p_limit: 30,
-    });
+  test('search is local over decrypted bodies (E2EE: no server search)', () => {
+    const messages = [
+      { id: 'a', body: null, body_ciphertext: 'x', media_name: 'contrat.pdf' },
+      { id: 'b', body: 'Livraison au petit marché', media_name: null },
+      { id: 'c', body: 'Rendez-vous demain', media_name: null },
+      { id: 'd', body: null, body_ciphertext: 'x', media_name: 'bon-de-livraison.pdf' },
+    ] as never[];
+    const found = searchMessagesLocally(messages as never, 'livraison');
+    expect(found.map((m) => m.id)).toEqual(['b', 'd']);
   });
 
   test('RPC errors are propagated', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: new Error('EDIT_WINDOW_EXPIRED') });
-    await expect(editMessage('msg-1', 'x')).rejects.toThrow('EDIT_WINDOW_EXPIRED');
+    await expect(editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y' })).rejects.toThrow(
+      'EDIT_WINDOW_EXPIRED',
+    );
   });
 });

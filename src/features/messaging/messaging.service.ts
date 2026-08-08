@@ -5,13 +5,29 @@ export const MESSAGES_PAGE_SIZE = 40;
 
 export interface SendMessageInput {
   missionId: string;
+  /** Texte en clair — utilisé uniquement en mode legacy (aucun client ne l'envoie plus). */
   body?: string | null;
+  /** Base64 du ciphertext AES-256-GCM du texte. */
+  bodyCiphertext?: string | null;
+  /** Base64 du nonce du chiffrement du texte. */
+  bodyIv?: string | null;
   replyToId?: string | null;
   mediaType?: MessageMediaType | null;
+  /** Chemin objet Storage (jamais d'URL publique). */
   mediaUrl?: string | null;
   mediaName?: string | null;
   mediaSize?: number | null;
   voiceDuration?: number | null;
+  /** Enveloppe AES-GCM (avec la clé de conversation) de la clé du fichier. */
+  mediaKeyEnc?: string | null;
+  mediaIv?: string | null;
+}
+
+export interface EditMessageInput {
+  messageId: string;
+  body?: string | null;
+  bodyCiphertext?: string | null;
+  bodyIv?: string | null;
 }
 
 export async function listConversations(): Promise<ConversationSummary[]> {
@@ -52,39 +68,42 @@ async function attachReplies(messages: Message[]): Promise<Message[]> {
   return messages.map((m) => (m.reply_to_id && map.has(m.reply_to_id) ? { ...m, reply_to: map.get(m.reply_to_id) ?? null } : m));
 }
 
-export async function searchConversation(
-  missionId: string,
-  query: string,
-  limit = 30,
-): Promise<Message[]> {
-  const { data, error } = await supabase.rpc('search_conversation', {
-    p_mission_id: missionId,
-    p_query: query,
-    p_limit: limit,
+/** Recherche : locale uniquement (les contenus sont chiffrés côté serveur). */
+export function searchMessagesLocally(messages: Message[], query: string): Message[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return messages.filter((m) => {
+    if (m.body && m.body.toLowerCase().includes(q)) return true;
+    if (m.media_name && m.media_name.toLowerCase().includes(q)) return true;
+    return false;
   });
-  if (error) throw error;
-  return (data ?? []) as Message[];
 }
 
 export async function sendMessage(input: SendMessageInput): Promise<Message | null> {
   const { data, error } = await supabase.rpc('send_message', {
     p_mission_id: input.missionId,
     p_body: input.body ?? null,
+    p_body_ciphertext: input.bodyCiphertext ?? null,
+    p_body_iv: input.bodyIv ?? null,
     p_reply_to_id: input.replyToId ?? null,
     p_media_type: input.mediaType ?? null,
     p_media_url: input.mediaUrl ?? null,
     p_media_name: input.mediaName ?? null,
     p_media_size: input.mediaSize ?? null,
     p_voice_duration: input.voiceDuration ?? null,
+    p_media_key_enc: input.mediaKeyEnc ?? null,
+    p_media_iv: input.mediaIv ?? null,
   });
   if (error) throw error;
   return (data as Message | null) ?? null;
 }
 
-export async function editMessage(messageId: string, body: string): Promise<Message | null> {
+export async function editMessage(input: EditMessageInput): Promise<Message | null> {
   const { data, error } = await supabase.rpc('edit_message', {
-    p_message_id: messageId,
-    p_body: body,
+    p_message_id: input.messageId,
+    p_body: input.body ?? null,
+    p_body_ciphertext: input.bodyCiphertext ?? null,
+    p_body_iv: input.bodyIv ?? null,
   });
   if (error) throw error;
   return (data as Message | null) ?? null;
@@ -93,6 +112,16 @@ export async function editMessage(messageId: string, body: string): Promise<Mess
 export async function deleteMessage(messageId: string, mode: 'me' | 'all' = 'me'): Promise<void> {
   const { error } = await supabase.rpc('delete_message', {
     p_message_id: messageId,
+    p_mode: mode,
+  });
+  if (error) throw error;
+}
+
+/** Suppression batch (sélection multiple) — une seule transaction côté serveur. */
+export async function deleteMessages(messageIds: string[], mode: 'me' | 'all' = 'me'): Promise<void> {
+  if (messageIds.length === 0) return;
+  const { error } = await supabase.rpc('delete_messages', {
+    p_ids: messageIds,
     p_mode: mode,
   });
   if (error) throw error;
@@ -119,19 +148,44 @@ export async function setConversationMuted(missionId: string, muted = true): Pro
   if (error) throw error;
 }
 
-// --- Médias (Supabase Storage, bucket privé chat-media) ---
+// --- Clés publiques E2EE ---
+
+export interface MissionPublicKey {
+  user_id: string;
+  public_key: string | null;
+}
+
+export async function getMissionPubkeys(missionId: string): Promise<MissionPublicKey[]> {
+  const { data, error } = await supabase.rpc('get_mission_pubkeys', { p_mission_id: missionId });
+  if (error) throw error;
+  return (data ?? []) as MissionPublicKey[];
+}
+
+export async function setPublicKey(publicKey: string): Promise<void> {
+  const { error } = await supabase.rpc('set_public_key', { p_key: publicKey });
+  if (error) throw error;
+}
+
+// --- Médias (Supabase Storage, bucket privé chat-media, contenu chiffré) ---
 
 const MEDIA_BUCKET = 'chat-media';
+/** Durée des URLs signées (secondes) — accès authentifié + policy RLS. */
+const SIGNED_URL_TTL = 600;
 
 function sanitizeName(name: string): string {
   return name.replace(/[^\w.\-() ]/g, '_').trim().replace(/\s+/g, '_').slice(0, 80);
 }
 
+/**
+ * Téléverse un média **chiffré** dans le bucket privé. Le chemin retourné est
+ * un chemin d'objet (pas une URL publique) : il sera stocké dans
+ * `messages.media_url` et résolu par URL signée à la lecture.
+ */
 export async function uploadMessageMedia(
   missionId: string,
-  uri: string,
   fileName: string,
-): Promise<{ url: string; name: string; size: number }> {
+  ciphertext: Uint8Array,
+): Promise<{ path: string; name: string; size: number }> {
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -139,20 +193,42 @@ export async function uploadMessageMedia(
 
   const ext = fileName.includes('.') ? fileName.split('.').pop() : 'bin';
   const safe = sanitizeName(fileName) || `fichier.${ext}`;
-  const path = `${missionId}/${Date.now()}-${safe}`;
+  // Nommage non prédictible, extension neutralisée (.enc) : aucun MIME révélateur.
+  const path = `${missionId}/${Date.now()}-${safe}.enc`;
 
-  const res = await fetch(uri);
-  const blob = await res.blob();
-
-  const { data, error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, blob, {
-    contentType: blob.type || 'application/octet-stream',
+  const { data, error } = await supabase.storage.from(MEDIA_BUCKET).upload(path, ciphertext, {
+    contentType: 'application/octet-stream',
     upsert: false,
   });
   if (error) throw error;
   if (!data?.path) throw new Error('UPLOAD_FAILED');
 
-  const { data: urlData } = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(data.path);
-  return { url: urlData.publicUrl, name: safe, size: blob.size };
+  return { path: data.path, name: safe, size: ciphertext.length };
+}
+
+/**
+ * Résout un chemin d'objet privé en URL signée temporaire.
+ * La policy `chat_media_select` (participation à la mission) est vérifiée par
+ * le serveur : un non-participant n'obtient jamais d'URL.
+ */
+export async function resolveMediaUrl(missionId: string, path: string): Promise<string | null> {
+  // Legacy : les anciens médias stockent une URL publique — la conserver.
+  if (/^https?:\/\//i.test(path)) return path;
+  const { data, error } = await supabase.storage
+    .from(MEDIA_BUCKET)
+    .createSignedUrl(path, SIGNED_URL_TTL);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl;
+}
+
+export async function fetchMediaBytes(url: string): Promise<Uint8Array | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    return new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
 }
 
 export async function deleteMessageMedia(path: string): Promise<void> {
@@ -160,11 +236,11 @@ export async function deleteMessageMedia(path: string): Promise<void> {
   if (error) throw error;
 }
 
-export function extractMediaPath(publicUrl: string): string | null {
+export function extractMediaPath(mediaUrl: string): string | null {
   const marker = `${MEDIA_BUCKET}/`;
-  const idx = publicUrl.indexOf(marker);
-  if (idx < 0) return null;
-  return (publicUrl.slice(idx + marker.length).split('?')[0] ?? null) || null;
+  const idx = mediaUrl.indexOf(marker);
+  if (idx < 0) return mediaUrl;
+  return (mediaUrl.slice(idx + marker.length).split('?')[0] ?? null) || null;
 }
 
 // --- Realtime ---
@@ -179,6 +255,7 @@ export function subscribeConversation(
   missionId: string,
   onMessage: (payload: RealtimeMessagePayload) => void,
   onMissionUpdate?: () => void,
+  onResync?: () => void,
 ) {
   const channel = supabase
     .channel(`conversation-${missionId}`)
@@ -219,7 +296,12 @@ export function subscribeConversation(
       onMissionUpdate,
     );
   }
-  channel.subscribe();
+  channel.subscribe((status) => {
+    // Perte de connexion / timeout : on demande une resynchronisation propre.
+    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+      onResync?.();
+    }
+  });
   return () => {
     supabase.removeChannel(channel);
   };

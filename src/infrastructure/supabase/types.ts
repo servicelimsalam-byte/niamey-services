@@ -22,6 +22,7 @@ export interface Profile {
   phone: string | null;
   avatar_url: string | null;
   role: Role;
+  public_key: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -147,7 +148,12 @@ export interface Message {
   id: string;
   mission_id: string;
   sender_id: string;
+  /** Texte en clair — NULL pour les messages chiffrés (E2EE). */
   body: string | null;
+  /** Base64 du ciphertext AES-256-GCM du texte (E2EE). */
+  body_ciphertext: string | null;
+  /** Base64 du nonce du chiffrement du texte (E2EE). */
+  body_iv: string | null;
   read_at: string | null;
   created_at: string;
   reply_to_id: string | null;
@@ -156,10 +162,14 @@ export interface Message {
   deleted_by: string | null;
   deleted_for_all: boolean;
   media_type: MessageMediaType | null;
+  /** Chemin objet Storage privé (jamais d'URL publique). */
   media_url: string | null;
   media_name: string | null;
   media_size: number | null;
   voice_duration: number | null;
+  /** Enveloppe (AES-GCM avec la clé de conversation) de la clé du fichier. */
+  media_key_enc: string | null;
+  media_iv: string | null;
   reply_to?: Message | null;
   sender?: Pick<Profile, 'id' | 'full_name'> | null;
 }
@@ -180,12 +190,19 @@ export interface ConversationSummary {
   service_name: string;
   other_id: string | null;
   other_name: string | null;
+  /** Clé publique X25519 de l'autre participant (E2EE). */
+  other_public_key: string | null;
   pickup_address: string | null;
   dropoff_address: string | null;
   quoted_amount: number | null;
   scheduled_at: string | null;
   last_message_id: string | null;
+  /** Aperçu en clair — NULL quand le dernier message est chiffré. */
   last_message_body: string | null;
+  /** Aperçu chiffré (base64) à déchiffrer localement (E2EE). */
+  last_message_body_ciphertext: string | null;
+  last_message_body_iv: string | null;
+  last_message_media_type: string | null;
   last_message_at: string | null;
   last_message_sender_id: string | null;
   unread_count: number;

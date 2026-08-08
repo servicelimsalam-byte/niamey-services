@@ -1,15 +1,20 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
-import { Image } from 'expo-image';
-import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { AppText } from './AppText';
 import { Icon } from './Icon';
 import type { Message } from '@/infrastructure/supabase/types';
 import { timeAgo } from '@/shared/lib/format';
 import { alpha, colors, radius, spacing } from '@/shared/theme/tokens';
 
-const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
-const URL_RE_ISOLATED = /https?:\/\/[^\s<>"']+/i;
+// Détection stricte d'URLs http(s) : pas de transformation du texte arbitraire.
+const URL_RE = /https?:\/\/[^\s<>"']+/g;
+const URL_RE_ISOLATED = /^https?:\/\/[^\s<>"']+$/i;
+const TRAILING_PUNCT = /[.,;:!?]+$/;
+
+/** Nettoie une URL détectée (ponctuation de fin de phrase exclue). */
+export function cleanUrl(url: string): string {
+  return url.replace(TRAILING_PUNCT, '');
+}
 
 export function LinkifyText({
   text,
@@ -28,9 +33,9 @@ export function LinkifyText({
             variant="small"
             weight="700"
             style={{ color: colors.primary, textDecorationLine: 'underline' }}
-            onPress={() => Linking.openURL(part).catch(() => undefined)}
+            onPress={() => Linking.openURL(cleanUrl(part)).catch(() => undefined)}
           >
-            {part}
+            {cleanUrl(part)}
           </AppText>
         ) : (
           part
@@ -40,89 +45,39 @@ export function LinkifyText({
   );
 }
 
-function VoicePlayer({ url, mine, duration }: { url: string; mine: boolean; duration: number | null }) {
-  const player = useAudioPlayer(url);
-  const status = useAudioPlayerStatus(player);
-  const [expanded, setExpanded] = useState(false);
-  const progress = status.duration ? status.currentTime / status.duration : 0;
-  const fg = mine ? colors.surface : colors.text;
-  const secs = Math.round(status.currentTime || 0);
-  const mm = String(Math.floor(secs / 60)).padStart(2, '0');
-  const ss = String(secs % 60).padStart(2, '0');
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={status.playing ? 'Mettre en pause le message vocal' : 'Écouter le message vocal'}
-      onPress={() => {
-        if (status.playing) player.pause();
-        else player.play();
-      }}
-      style={styles.voiceRow}
-    >
-      <View style={[styles.voiceIcon, { backgroundColor: mine ? alpha(colors.surface, 0.18) : alpha(colors.primary, 0.12) }]}>
-        <Icon name={status.playing ? 'Pause' : 'Play'} size={16} color={mine ? colors.surface : colors.primary} />
-      </View>
-      <View style={styles.voiceTrackWrap}>
-        <View style={styles.voiceTrack}>
-          <View
-            style={[
-              styles.voiceFill,
-              {
-                width: `${Math.max(4, Math.min(100, progress * 100))}%`,
-                backgroundColor: mine ? colors.surface : colors.primary,
-              },
-            ]}
-          />
-        </View>
-        <View style={styles.voiceMeta}>
-          <AppText variant="caption" style={{ color: fg, opacity: 0.85 }}>
-            {mm}:{ss}
-          </AppText>
-          {!expanded ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Agrandir le message vocal"
-              onPress={(e) => {
-                e.stopPropagation();
-                setExpanded(true);
-              }}
-              hitSlop={8}
-            >
-              <Icon name="Maximize2" size={13} color={fg} style={{ opacity: 0.8 }} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
-    </Pressable>
-  );
-}
-
 interface MessageBubbleProps {
   message: Message;
   mine: boolean;
+  /** Texte déchiffré (E2EE) à afficher à la place du corps. */
+  decryptedBody?: string | null;
+  /** True si le contenu chiffré n'a pas pu être déchiffré. */
+  decryptError?: boolean;
+  /** Rendu du média (déchiffré) fourni par la couche messagerie. */
+  mediaRenderer?: (message: Message) => React.ReactNode;
   selected?: boolean;
   highlight?: boolean;
   replyingTo?: boolean;
   onPress?: () => void;
   onLongPress?: () => void;
   onReplyPress?: () => void;
-  onMediaPress?: () => void;
 }
 
 export const MessageBubble = memo(function MessageBubble({
   message,
   mine,
+  decryptedBody,
+  decryptError = false,
+  mediaRenderer,
   selected = false,
   highlight = false,
   replyingTo = false,
   onPress,
   onLongPress,
   onReplyPress,
-  onMediaPress,
 }: MessageBubbleProps) {
   const fg = mine ? colors.surface : colors.text;
   const showEdited = message.edited_at != null;
+  const encrypted = message.body_ciphertext != null && message.body_iv != null;
 
   function renderContent() {
     if (message.deleted_for_all) {
@@ -135,45 +90,29 @@ export const MessageBubble = memo(function MessageBubble({
         </View>
       );
     }
-    if (message.media_type === 'image' && message.media_url) {
+    if (message.media_type && message.media_url) {
+      if (mediaRenderer) return mediaRenderer(message);
+      // Fallback sans déchiffrement : le contenu est chiffré, on ne l'affiche pas.
       return (
-        <Pressable
-          accessibilityRole="imagebutton"
-          accessibilityLabel="Photo envoyée"
-          onPress={onMediaPress}
-          style={styles.mediaWrap}
-        >
-          <Image source={{ uri: message.media_url }} style={styles.mediaImage} contentFit="cover" transition={150} />
-        </Pressable>
+        <View style={styles.deletedRow}>
+          <Icon name="Lock" size={14} color={fg} style={{ opacity: 0.6 }} />
+          <AppText variant="small" style={{ color: fg, opacity: 0.7, fontStyle: 'italic' }}>
+            {message.media_type === 'voice' ? 'Message vocal' : 'Média'}
+          </AppText>
+        </View>
       );
     }
-    if (message.media_type === 'voice' && message.media_url) {
-      return <VoicePlayer url={message.media_url} mine={mine} duration={message.voice_duration} />;
-    }
-    if (message.media_type === 'file' && message.media_url) {
+    if (decryptError) {
       return (
-        <Pressable accessibilityRole="button" accessibilityLabel={`Document ${message.media_name ?? ''}`} onPress={onMediaPress}>
-          <View style={styles.fileRow}>
-            <View style={[styles.fileIcon, { backgroundColor: mine ? alpha(colors.surface, 0.18) : alpha(colors.primary, 0.12) }]}>
-              <Icon name="FileText" size={18} color={fg} />
-            </View>
-            <View style={{ flex: 1, gap: 1 }}>
-              <AppText variant="small" weight="700" numberOfLines={1} style={{ color: fg }}>
-                {message.media_name ?? 'Document'}
-              </AppText>
-              {message.media_size ? (
-                <AppText variant="caption" style={{ color: fg, opacity: 0.7 }}>
-                  {(message.media_size / 1024).toFixed(0)} Ko
-                </AppText>
-              ) : null}
-            </View>
-          </View>
-        </Pressable>
+        <View style={styles.deletedRow}>
+          <Icon name="Lock" size={14} color={fg} style={{ opacity: 0.6 }} />
+          <AppText variant="small" style={{ color: fg, opacity: 0.7, fontStyle: 'italic' }}>
+            Contenu indisponible
+          </AppText>
+        </View>
       );
     }
-    return (
-      <LinkifyText text={message.body ?? ''} style={{ color: fg }} />
-    );
+    return <LinkifyText text={decryptedBody ?? message.body ?? ''} style={{ color: fg }} />;
   }
 
   return (
@@ -201,7 +140,13 @@ export const MessageBubble = memo(function MessageBubble({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={replyingTo ? 'Message cité' : message.deleted_for_all ? 'Message supprimé' : `Message : ${message.body ?? 'contenu'}`}
+        accessibilityLabel={
+          replyingTo
+            ? 'Message cité'
+            : message.deleted_for_all
+              ? 'Message supprimé'
+              : `Message : ${decryptedBody ?? message.body ?? 'contenu'}`
+        }
         accessibilityState={{ selected }}
         onPress={onPress}
         onLongPress={onLongPress}
@@ -218,18 +163,16 @@ export const MessageBubble = memo(function MessageBubble({
           <AppText variant="caption" style={{ color: fg, opacity: 0.65 }}>
             {timeAgo(message.created_at)}
           </AppText>
+          {encrypted && !decryptError ? (
+            <Icon name="Lock" size={11} color={fg} style={{ opacity: 0.6 }} />
+          ) : null}
           {showEdited ? (
             <AppText variant="caption" style={{ color: fg, opacity: 0.65, fontStyle: 'italic' }}>
               modifié
             </AppText>
           ) : null}
           {mine ? (
-            <Icon
-              name={message.deleted_for_all ? 'Trash2' : 'CheckCheck'}
-              size={13}
-              color={fg}
-              style={{ opacity: 0.7 }}
-            />
+            <Icon name={message.deleted_for_all ? 'Trash2' : 'CheckCheck'} size={13} color={fg} style={{ opacity: 0.7 }} />
           ) : null}
         </View>
       </Pressable>
@@ -261,14 +204,4 @@ const styles = StyleSheet.create({
     maxWidth: '95%',
   },
   replyBar: { width: 3, borderRadius: 2 },
-  mediaWrap: { borderRadius: radius.md, overflow: 'hidden' },
-  mediaImage: { width: 200, height: 160, borderRadius: radius.md },
-  fileRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minWidth: 180 },
-  fileIcon: { width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  voiceRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minWidth: 190, maxWidth: 240 },
-  voiceIcon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  voiceTrackWrap: { flex: 1, gap: 4 },
-  voiceTrack: { height: 4, borderRadius: 2, backgroundColor: alpha(colors.ink, 0.12), overflow: 'hidden' },
-  voiceFill: { height: 4, borderRadius: 2 },
-  voiceMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
 });
