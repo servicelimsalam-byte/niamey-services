@@ -70,10 +70,11 @@ export function useAppTheme(): ResolvedTheme {
 
 export function ThemeProvider({ children }: PropsWithChildren) {
   const system = useColorScheme();
-  const cfg = useConfigStore((s) => ({
-    themeSettings: s.themeSettings,
-  }));
-  const themeMode = cfg.themeSettings?.mode ?? 'system';
+  // Sélecteur stable : sélectionner directement la valeur (un sélecteur qui
+  // retourne un objet neuf à chaque appel déclenche une boucle infinie de
+  // re-rendu avec useSyncExternalStore).
+  const themeSettings = useConfigStore((s) => s.themeSettings);
+  const themeMode = themeSettings?.mode ?? 'system';
 
   const mode: 'light' | 'dark' =
     themeMode === 'light' || themeMode === 'dark'
@@ -82,7 +83,7 @@ export function ThemeProvider({ children }: PropsWithChildren) {
         ? 'dark'
         : 'light';
 
-  const theme = useMemo(() => buildTheme(mode, cfg), [mode, cfg]);
+  const theme = useMemo(() => buildTheme(mode, { themeSettings }), [mode, themeSettings]);
 
   useEffect(() => {
     Appearance.setColorScheme(mode);

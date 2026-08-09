@@ -1,5 +1,5 @@
 import { Alert, Pressable, StyleSheet, Switch, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import { Screen } from '@/shared/ui/Screen';
 import { AppText } from '@/shared/ui/AppText';
 import { Card } from '@/shared/ui/Card';
@@ -17,7 +17,7 @@ import { getErrorMessage } from '@/shared/lib/errors';
 import { formatXof } from '@/shared/lib/format';
 import { alpha, colors, radius, spacing } from '@/shared/theme/tokens';
 
-const ACTIONS: { href: string; label: string; subtitle: string; icon: IconName }[] = [
+const ACTIONS: { href: Href; label: string; subtitle: string; icon: IconName }[] = [
   { href: '/provider/jobs', label: 'Missions', subtitle: 'Demandes et offres', icon: 'ClipboardList' },
   { href: '/provider/earnings', label: 'Revenus', subtitle: 'Portefeuille', icon: 'WalletCards' },
   { href: '/provider/availability', label: 'Planning', subtitle: 'Votre disponibilité', icon: 'CalendarClock' },
@@ -179,7 +179,7 @@ export default function ProviderHome() {
           <View style={styles.grid}>
             {ACTIONS.map((a) => (
               <Pressable
-                key={a.href}
+                key={String(a.href)}
                 accessibilityRole="button"
                 accessibilityLabel={a.label}
                 onPress={() => router.push(a.href)}

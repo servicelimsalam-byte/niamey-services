@@ -1,5 +1,5 @@
 import { Pressable, StyleSheet, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import { Screen } from '@/shared/ui/Screen';
 import { AppText } from '@/shared/ui/AppText';
 import { SectionHeader } from '@/shared/ui/SectionHeader';
@@ -11,7 +11,7 @@ import { useAdminStats } from '@/features/admin/admin.hooks';
 import { formatXof } from '@/shared/lib/format';
 import { colors, radius, spacing } from '@/shared/theme/tokens';
 
-const LINKS: { href: string; label: string; icon: IconName; danger?: boolean }[] = [
+const LINKS: { href: Href; label: string; icon: IconName; danger?: boolean }[] = [
   { href: '/admin/users', label: 'Utilisateurs', icon: 'Users' },
   { href: '/admin/providers', label: 'Prestataires', icon: 'BriefcaseBusiness' },
   { href: '/admin/services', label: 'Services', icon: 'Grid2x2' },
@@ -60,7 +60,7 @@ export default function AdminHome() {
       <View style={styles.grid}>
         {LINKS.map((l) => (
           <Pressable
-            key={l.href}
+            key={String(l.href)}
             accessibilityRole="button"
             accessibilityLabel={l.label}
             onPress={() => router.push(l.href)}

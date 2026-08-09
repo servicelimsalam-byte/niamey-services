@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 import * as SecureStore from 'expo-secure-store';
 import type { AppSettings, FeatureFlag, LegalPage, ThemeSettings } from '@/infrastructure/supabase/types';
 
@@ -72,14 +73,18 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 }));
 
 export function useRemoteConfig(): RemoteConfig & { hydrated: boolean; source: ConfigState['source'] } {
-  return useConfigStore((s) => ({
-    appSettings: s.appSettings,
-    themeSettings: s.themeSettings,
-    featureFlags: s.featureFlags,
-    legalPages: s.legalPages,
-    hydrated: s.hydrated,
-    source: s.source,
-  }));
+  // useShallow : évite la boucle infinie de useSyncExternalStore quand le
+  // sélecteur retourne un objet neuf à chaque appel.
+  return useConfigStore(
+    useShallow((s) => ({
+      appSettings: s.appSettings,
+      themeSettings: s.themeSettings,
+      featureFlags: s.featureFlags,
+      legalPages: s.legalPages,
+      hydrated: s.hydrated,
+      source: s.source,
+    })),
+  );
 }
 
 export function useFeatureFlag(key: string): boolean {
