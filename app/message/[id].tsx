@@ -16,6 +16,7 @@ import { StickyMissionCard } from '@/features/messaging/components/StickyMission
 import { MessageList } from '@/features/messaging/components/MessageList';
 import { Composer } from '@/features/messaging/components/Composer';
 import { SelectionBar } from '@/features/messaging/components/SelectionBar';
+import { SecurityBanner } from '@/features/messaging/components/SecurityBanner';
 import { useProfile } from '@/features/auth/auth.hooks';
 import { useFeatureFlag } from '@/features/config/config.store';
 import { colors, spacing } from '@/shared/theme/tokens';
@@ -51,7 +52,7 @@ export default function ConversationScreen() {
       : mission.provider_id;
   }, [mission, myId]);
   const crypto = useConversationCrypto(missionId, myId, otherUserId);
-  const decryptedMessages = useDecryptedMessages(messages.allMessages, crypto.convKey);
+  const decryptedMessages = useDecryptedMessages(messages.allMessages, crypto);
 
   // Sélection multiple + actions par message.
   const actions = useMessageActions(missionId, myId, decryptedMessages);
@@ -69,7 +70,7 @@ export default function ConversationScreen() {
   // Composition : envoi chiffré (texte / média / vocal) + édition.
   const composer = useComposer({
     missionId,
-    convKey: crypto.convKey,
+    crypto,
     editing: actions.editing,
     replyingTo: actions.replyingTo,
     setEditing: actions.setEditing,
@@ -200,6 +201,21 @@ export default function ConversationScreen() {
         </View>
       ) : null}
 
+      {crypto.status === 'peer-key-missing' || crypto.status === 'peer-key-changed' || crypto.status === 'my-key-changed' ? (
+        <SecurityBanner
+          status={crypto.status}
+          peerName={otherName ?? null}
+          peerFingerprint={crypto.peerFingerprint}
+          onConfirm={
+            crypto.status === 'my-key-changed'
+              ? crypto.republishMyKey
+              : crypto.status === 'peer-key-changed'
+                ? crypto.confirmPeerKey
+                : () => undefined
+          }
+        />
+      ) : null}
+
       {mission && mission.status !== 'cancelled' ? (
         <StickyMissionCard
           mission={mission}
@@ -210,7 +226,6 @@ export default function ConversationScreen() {
       {canMessage ? (
         <>
           <MessageList
-            convKey={crypto.convKey}
             messages={decryptedMessages}
             displayData={scroll.displayData}
             listRef={listRef}

@@ -8,7 +8,6 @@ import { MessageMedia } from './MessageMedia';
 import type { DecryptedMessage } from '../hooks/useDecryptedMessages';
 
 export interface MessageListProps {
-  convKey: Uint8Array | null;
   messages: DecryptedMessage[];
   /** Du plus récent au plus ancien (FlatList inversée). */
   displayData: DecryptedMessage[];
@@ -37,7 +36,6 @@ export interface MessageListProps {
  * Les bulles reçoivent le contenu déchiffré et le rendu média chiffré.
  */
 export const MessageList = memo(function MessageList({
-  convKey,
   messages,
   displayData,
   listRef,
@@ -89,7 +87,7 @@ export const MessageList = memo(function MessageList({
               decryptError={decrypted.decryptError}
               mediaRenderer={
                 item.media_type && item.media_url
-                  ? () => <MessageMedia message={item} convKey={convKey} mine={mine} />
+                  ? () => <MessageMedia message={item} msgKey={decrypted.msgKey} mine={mine} />
                   : undefined
               }
               selected={selected.has(item.id)}

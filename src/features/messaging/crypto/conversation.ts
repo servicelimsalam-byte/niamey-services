@@ -1,24 +1,43 @@
 /**
- * Chiffrement de conversation : dérivation de la clé, chiffrement des textes,
- * enveloppe des clés de fichiers et chiffrement des fichiers.
+ * Protocole de chiffrement de conversation — v2 (X3DH-lite par message).
  *
  * Référence : docs/security/messaging-encryption.md
+ *
+ * Par rapport à la v1 (clé de conversation statique dérivée des clés
+ * d'identité), la v2 apporte :
+ *   * forward secrecy : chaque message utilise une clé éphémère par message
+ *     combinée à la clé de session éphémère de la mission. Compromettre les
+ *     clés d'identité (statiques) ne permet pas de déchiffrer les messages
+ *     passés.
+ *   * AAD : le ciphertext est lié cryptographiquement à
+ *     (version, mission, message, expéditeur) — impossible de le déplacer.
+ *   * relecture : l'expéditeur conserve la clé de message enveloppée par sa
+ *     clé de stockage locale (le serveur ne peut pas l'ouvrir).
+ *   * pas de fallback « clé aléatoire locale » : si la clé de session du
+ *     destinataire est absente, on NE chiffre PAS (état UI « Sécurisation… »).
+ *
+ * Aucune cryptographie maison : les primitives proviennent de `primitives.ts`
+ * (noble audité + expo-crypto).
  */
+import { hkdf } from '@noble/hashes/hkdf';
+import { sha256 } from '@noble/hashes/sha256';
+import { ensureStorageKey } from './keychain';
 import {
-  KEY_LENGTH,
-  NONCE_LENGTH,
   base64ToBytes,
+  buildAad,
   bytesToBase64,
   decryptBytes,
-  deriveConversationKey,
+  deriveMessageKey,
   deriveSharedSecret,
   encryptBytes,
+  generateKeyPair,
+  KEY_LENGTH,
+  NONCE_LENGTH,
   randomBytes,
+  type IdentityKeyPair,
 } from './primitives';
-import {
-  getLocalConversationKey,
-  storeLocalConversationKey,
-} from './keychain';
+
+export const CRYPTO_VERSION = 2;
 
 export interface EncryptedPayload {
   /** Base64 du ciphertext AES-256-GCM. */
@@ -28,47 +47,172 @@ export interface EncryptedPayload {
 }
 
 // ---------------------------------------------------------------------------
-// Clé de conversation
+// Chiffrement d'un message (v2)
 // ---------------------------------------------------------------------------
+
+export interface EncryptMessageV2Input {
+  missionId: string;
+  /** Id du message (généré par le client AVANT chiffrement — entre dans l'AAD). */
+  messageId: string;
+  /** Id d'utilisateur de l'EXPÉDITEUR (entre dans l'AAD). */
+  senderId: string;
+  /** Identité X25519 du compte (expéditeur). */
+  identity: IdentityKeyPair;
+  /** Clé privée de la session éphémère de la mission (appareil local). */
+  sessionPriv: Uint8Array;
+  /** Clé publique de session éphémère du DESTINATAIRE. */
+  peerSessionPub: Uint8Array;
+  plaintext: string;
+}
+
+export interface EncryptedMessageV2 extends EncryptedPayload {
+  /** Base64 de la clé publique éphémère par message (stockée, non secrète). */
+  senderEphPub: string;
+  /** Enveloppe de relecture : clé de message chiffrée avec la clé de stockage locale. */
+  senderKeyWrap: string;
+  senderKeyIv: string;
+  version: number;
+}
+
+/** Préparation d'un message : payload chiffré + clé de message locale (jamais persistée). */
+export interface PreparedMessageV2 {
+  /** Tout ce qui est envoyé au serveur (ciphertext, iv, eph pub, enveloppe). */
+  payload: EncryptedMessageV2;
+  /** Clé de message — usage local immédiat (enveloppe des médias), puis abandonnée. */
+  msgKey: Uint8Array;
+}
 
 /**
- * Clé de conversation pour une mission.
- *
- * - Si la clé publique de l'autre participant est disponible : dérivation
- *   déterministe X25519 + HKDF (les deux côtés obtiennent la même clé).
- * - Sinon : clé aléatoire persistée localement (l'autre ne peut pas
- *   déchiffrer tant qu'il n'a pas publié sa clé — comportement documenté).
+ * Dérive la clé de message (côté expéditeur : éphémère par message + session)
+ * et prépare l'enveloppe de relecture, SANS chiffrer de texte. Utilisé pour
+ * les médias (message sans texte) et par `prepareMessageV2`.
  */
-export async function getOrCreateConversationKey(
-  missionId: string,
-  myPrivateKey: Uint8Array,
-  otherPublicKey: Uint8Array | null,
-): Promise<Uint8Array> {
-  if (otherPublicKey) {
-    const shared = deriveSharedSecret(myPrivateKey, otherPublicKey);
-    return deriveConversationKey(shared, missionId);
-  }
-  const local = await getLocalConversationKey(missionId);
-  if (local && local.length === KEY_LENGTH) return local;
-  const fresh = await randomBytes(KEY_LENGTH);
-  await storeLocalConversationKey(missionId, fresh);
-  return fresh;
+export async function prepareMessageKeyV2(
+  input: Omit<EncryptMessageV2Input, 'plaintext'>,
+): Promise<PreparedMessageV2> {
+  const msgEph = generateKeyPair();
+  const shared1 = deriveSharedSecret(msgEph.privateKey, input.peerSessionPub);
+  const shared2 = deriveSharedSecret(input.identity.privateKey, input.peerSessionPub);
+  const msgKey = deriveMessageKey(
+    shared1,
+    shared2,
+    input.missionId,
+    input.senderId,
+    input.messageId,
+    CRYPTO_VERSION,
+  );
+  const aad = buildAad(CRYPTO_VERSION, input.missionId, input.messageId, input.senderId);
+
+  // Relecture par l'expéditeur : clé de message enveloppée avec la clé de
+  // stockage locale. Le serveur stocke l'enveloppe mais ne peut pas l'ouvrir.
+  const storageKey = await ensureStorageKey();
+  const wrapNonce = await randomBytes(NONCE_LENGTH);
+  const wrap = encryptBytes(storageKey, wrapNonce, msgKey, aad);
+
+  return {
+    payload: {
+      ciphertext: '',
+      iv: '',
+      senderEphPub: bytesToBase64(msgEph.publicKey),
+      senderKeyWrap: bytesToBase64(wrap),
+      senderKeyIv: bytesToBase64(wrapNonce),
+      version: CRYPTO_VERSION,
+    },
+    msgKey,
+  };
 }
 
-// ---------------------------------------------------------------------------
-// Textes
-// ---------------------------------------------------------------------------
-
-export async function encryptText(key: Uint8Array, text: string): Promise<EncryptedPayload> {
+/**
+ * Chiffre un message pour le destinataire.
+ * La clé éphémère par message est générée, utilisée puis abandonnée (jamais
+ * stockée) → forward secrecy. La clé de message est également enveloppée pour
+ * la relecture par l'expéditeur (clé de stockage locale, jamais envoyée).
+ */
+export async function prepareMessageV2(input: EncryptMessageV2Input): Promise<PreparedMessageV2> {
+  const prepared = await prepareMessageKeyV2(input);
   const nonce = await randomBytes(NONCE_LENGTH);
-  const ciphertext = encryptBytes(key, nonce, new TextEncoder().encode(text));
-  return { ciphertext: bytesToBase64(ciphertext), iv: bytesToBase64(nonce) };
+  const aad = buildAad(CRYPTO_VERSION, input.missionId, input.messageId, input.senderId);
+  const ciphertext = encryptBytes(prepared.msgKey, nonce, new TextEncoder().encode(input.plaintext), aad);
+  return {
+    payload: { ...prepared.payload, ciphertext: bytesToBase64(ciphertext), iv: bytesToBase64(nonce) },
+    msgKey: prepared.msgKey,
+  };
 }
 
-/** Retourne null si la clé est absente ou si le ciphertext est invalide/altéré. */
-export function decryptText(key: Uint8Array, ciphertextB64: string, ivB64: string): string | null {
+// ---------------------------------------------------------------------------
+// Déchiffrement d'un message (v2)
+// ---------------------------------------------------------------------------
+
+export interface DecryptMessageV2Input {
+  missionId: string;
+  messageId: string;
+  /** Id d'utilisateur de l'EXPÉDITEUR (dans l'AAD). */
+  senderId: string;
+  /** Id d'utilisateur du déchiffreur (détecte la relecture de ses propres messages). */
+  myUserId: string;
+  /** Identité X25519 du compte (celui qui déchiffre). */
+  identity: IdentityKeyPair;
+  /** Clé privée de session éphémère de la mission. */
+  sessionPriv: Uint8Array;
+  /** Clé publique d'identité de l'EXPÉDITEUR. */
+  senderIdentityPub: Uint8Array;
+  /** Base64 de la clé éphémère par message (stockée avec le message). */
+  senderEphPub: string;
+  ciphertextB64: string;
+  ivB64: string;
+  /** Enveloppe de relecture — requise si `senderId === myUserId`. */
+  senderKeyWrap?: string | null;
+  senderKeyIv?: string | null;
+}
+
+/**
+ * Résout la clé de message d'un message v2 (relecture expéditeur OU dérivation
+ * côté destinataire). Retourne null si le contexte est insuffisant.
+ * Ne lève jamais d'exception pour un contenu invalide.
+ */
+export async function resolveMessageKeyV2(input: DecryptMessageV2Input): Promise<Uint8Array | null> {
   try {
-    const plain = decryptBytes(key, base64ToBytes(ivB64), base64ToBytes(ciphertextB64));
+    const aad = buildAad(CRYPTO_VERSION, input.missionId, input.messageId, input.senderId);
+    if (input.senderId === input.myUserId) {
+      // Relecture de ses propres messages : clé déchiffrée depuis l'enveloppe.
+      if (!input.senderKeyWrap || !input.senderKeyIv) return null;
+      const storageKey = await ensureStorageKey();
+      const msgKey = decryptBytes(
+        storageKey,
+        base64ToBytes(input.senderKeyIv),
+        base64ToBytes(input.senderKeyWrap),
+        aad,
+      );
+      return msgKey.length === KEY_LENGTH ? msgKey : null;
+    }
+    // Message reçu : dérivation X3DH-lite.
+    const shared1 = deriveSharedSecret(input.sessionPriv, base64ToBytes(input.senderEphPub));
+    const shared2 = deriveSharedSecret(input.sessionPriv, input.senderIdentityPub);
+    const msgKey = deriveMessageKey(
+      shared1,
+      shared2,
+      input.missionId,
+      input.senderId,
+      input.messageId,
+      CRYPTO_VERSION,
+    );
+    return msgKey.length === KEY_LENGTH ? msgKey : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Déchiffre un message v2. Retourne le texte en clair, ou null si la clé est
+ * absente / le ciphertext altéré / l'AAD ne correspond pas (message déplacé).
+ * Ne lève jamais d'exception pour un contenu invalide.
+ */
+export async function decryptMessageV2(input: DecryptMessageV2Input): Promise<string | null> {
+  try {
+    const msgKey = await resolveMessageKeyV2(input);
+    if (!msgKey) return null;
+    const aad = buildAad(CRYPTO_VERSION, input.missionId, input.messageId, input.senderId);
+    const plain = decryptBytes(msgKey, base64ToBytes(input.ivB64), base64ToBytes(input.ciphertextB64), aad);
     return new TextDecoder().decode(plain);
   } catch {
     return null;
@@ -76,27 +220,54 @@ export function decryptText(key: Uint8Array, ciphertextB64: string, ivB64: strin
 }
 
 // ---------------------------------------------------------------------------
-// Enveloppe de clé de fichier
+// Legacy v1 (lecture uniquement)
 // ---------------------------------------------------------------------------
 
-/** Chiffre une clé de fichier avec la clé de conversation (enveloppe). */
-export async function wrapFileKey(key: Uint8Array, fileKey: Uint8Array): Promise<EncryptedPayload> {
+/**
+ * Clé de conversation legacy v1, dérivée des clés d'identité statiques.
+ * Utilisée uniquement pour déchiffrer les messages envoyés avant la v2
+ * (`crypto_version = 1`). Retourne null si la clé publique du correspondant
+ * est absente : il n'existe PLUS de fallback « clé locale aléatoire ».
+ */
+export function getLegacyConversationKey(
+  myPrivateKey: Uint8Array,
+  otherPublicKey: Uint8Array | null,
+  missionId: string,
+): Uint8Array | null {
+  if (!otherPublicKey) return null;
+  const shared = deriveSharedSecret(myPrivateKey, otherPublicKey);
+  const salt = sha256(new TextEncoder().encode(missionId));
+  const info = new TextEncoder().encode('niamey-services-e2ee-v1');
+  return hkdf(sha256, shared, salt, info, KEY_LENGTH);
+}
+
+// ---------------------------------------------------------------------------
+// Clés de fichier (médias) — enveloppées avec la clé de MESSAGE (v2)
+// ---------------------------------------------------------------------------
+
+/** Chiffre une clé de fichier avec la clé de message (enveloppe v2). */
+export async function wrapFileKeyWithMessageKey(
+  msgKey: Uint8Array,
+  fileKey: Uint8Array,
+  aad?: Uint8Array,
+): Promise<EncryptedPayload> {
   const nonce = await randomBytes(NONCE_LENGTH);
-  const wrapped = encryptBytes(key, nonce, fileKey);
+  const wrapped = encryptBytes(msgKey, nonce, fileKey, aad);
   return { ciphertext: bytesToBase64(wrapped), iv: bytesToBase64(nonce) };
 }
 
-export function unwrapFileKey(key: Uint8Array, encB64: string, ivB64: string): Uint8Array | null {
+export function unwrapFileKeyWithMessageKey(
+  msgKey: Uint8Array,
+  encB64: string,
+  ivB64: string,
+  aad?: Uint8Array,
+): Uint8Array | null {
   try {
-    return decryptBytes(key, base64ToBytes(ivB64), base64ToBytes(encB64));
+    return decryptBytes(msgKey, base64ToBytes(ivB64), base64ToBytes(encB64), aad);
   } catch {
     return null;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Fichiers (médias)
-// ---------------------------------------------------------------------------
 
 export interface EncryptedFile {
   /** Ciphertext prêt pour l'upload (application/octet-stream). */
@@ -104,17 +275,27 @@ export interface EncryptedFile {
   iv: string;
 }
 
-export async function encryptFile(fileKey: Uint8Array, bytes: Uint8Array): Promise<EncryptedFile> {
+export async function encryptFile(fileKey: Uint8Array, bytes: Uint8Array, aad?: Uint8Array): Promise<EncryptedFile> {
   const nonce = await randomBytes(NONCE_LENGTH);
-  const ciphertext = encryptBytes(fileKey, nonce, bytes);
+  const ciphertext = encryptBytes(fileKey, nonce, bytes, aad);
   return { ciphertext, iv: bytesToBase64(nonce) };
 }
 
 /** Retourne null si la clé est fausse ou si le fichier est altéré. */
-export function decryptFile(fileKey: Uint8Array, ciphertext: Uint8Array, ivB64: string): Uint8Array | null {
+export function decryptFile(fileKey: Uint8Array, ciphertext: Uint8Array, ivB64: string, aad?: Uint8Array): Uint8Array | null {
   try {
-    return decryptBytes(fileKey, base64ToBytes(ivB64), ciphertext);
+    return decryptBytes(fileKey, base64ToBytes(ivB64), ciphertext, aad);
   } catch {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Compatibilité avec la v1 (tests et code legacy)
+// ---------------------------------------------------------------------------
+export {
+  decryptText as decryptTextLegacy,
+  encryptText as encryptTextLegacy,
+  unwrapFileKey as unwrapFileKeyLegacy,
+  wrapFileKey as wrapFileKeyLegacy,
+} from './legacy';

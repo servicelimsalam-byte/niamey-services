@@ -2,27 +2,22 @@
  * Couche médias chiffrés : lecture des fichiers locaux, chiffrement avant
  * upload (bucket privé), déchiffrement à la lecture vers un fichier temporaire.
  *
+ * Protocole v2 : la clé de fichier (aléatoire) est enveloppée avec la clé de
+ * MESSAGE du message (X3DH-lite). Le bucket ne contient que des ciphertexts ;
+ * la lecture passe par des URLs signées temporaires.
+ *
  * Référence : docs/security/messaging-encryption.md
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import type { Message } from '@/infrastructure/supabase/types';
-import {
-  base64ToBytes,
-  bytesToBase64,
-  KEY_LENGTH,
-  randomBytes,
-} from '../crypto/primitives';
+import { base64ToBytes, bytesToBase64, KEY_LENGTH, randomBytes } from '../crypto/primitives';
 import {
   decryptFile,
   encryptFile,
-  unwrapFileKey,
-  wrapFileKey,
+  unwrapFileKeyWithMessageKey,
+  wrapFileKeyWithMessageKey,
 } from '../crypto/conversation';
-import {
-  fetchMediaBytes,
-  resolveMediaUrl,
-  uploadMessageMedia,
-} from '../messaging.service';
+import { fetchMediaBytes, MAX_MEDIA_BYTES, resolveMediaUrl, uploadMessageMedia } from '../messaging.service';
 
 // ---------------------------------------------------------------------------
 // Lecture / écriture de fichiers locaux
@@ -62,6 +57,7 @@ export interface EncryptedUploadResult {
   path: string;
   name: string;
   size: number;
+  /** Enveloppe (clé de MESSAGE v2) de la clé du fichier. */
   mediaKeyEnc: string;
   mediaIv: string;
 }
@@ -69,19 +65,25 @@ export interface EncryptedUploadResult {
 /**
  * Chiffre un fichier local avec une clé aléatoire, téléverse le ciphertext
  * dans le bucket privé et retourne le chemin + l'enveloppe de la clé.
- * `fileKey` est fourni par l'appelant (le message garde la clé enveloppée).
+ *
+ * Limite mémoire : le fichier est entièrement bufferisé en Uint8Array
+ * (plaintext + ciphertext) — une limite haute est appliquée pour rester dans
+ * des budgets mobiles raisonnables (voir MAX_MEDIA_BYTES).
  */
 export async function encryptAndUploadMedia(
   missionId: string,
   uri: string,
   fileName: string,
   fileKey: Uint8Array,
-  convKey: Uint8Array,
+  msgKey: Uint8Array,
 ): Promise<EncryptedUploadResult> {
   const bytes = await readFileBytes(uri);
+  if (bytes.length > MAX_MEDIA_BYTES) {
+    throw new Error('MEDIA_TOO_LARGE');
+  }
   const encrypted = await encryptFile(fileKey, bytes);
   const uploaded = await uploadMessageMedia(missionId, fileName, encrypted.ciphertext);
-  const wrapped = await wrapFileKey(convKey, fileKey);
+  const wrapped = await wrapFileKeyWithMessageKey(msgKey, fileKey);
   return {
     path: uploaded.path,
     name: uploaded.name,
@@ -114,16 +116,16 @@ export function getCachedMedia(messageId: string): MediaCacheEntry | undefined {
  */
 export async function retryDecryptedMedia(
   message: Message,
-  convKey: Uint8Array | null,
+  msgKey: Uint8Array | null,
 ): Promise<MediaCacheEntry> {
   mediaCache.delete(message.id);
   pendingFetches.delete(message.id);
-  return loadDecryptedMedia(message, convKey);
+  return loadDecryptedMedia(message, msgKey);
 }
 
 export async function loadDecryptedMedia(
   message: Message,
-  convKey: Uint8Array | null,
+  msgKey: Uint8Array | null,
 ): Promise<MediaCacheEntry> {
   const cached = mediaCache.get(message.id);
   if (cached && cached.status !== 'loading') return cached;
@@ -142,10 +144,8 @@ export async function loadDecryptedMedia(
       const ciphertext = await fetchMediaBytes(signed);
       if (!ciphertext || ciphertext.length === 0) throw new Error('NO_BYTES');
 
-      let fileKey: Uint8Array | null = null;
-      if (message.media_key_enc && message.media_iv) {
-        fileKey = convKey ? unwrapFileKey(convKey, message.media_key_enc, message.media_iv) : null;
-      }
+      if (!msgKey) throw new Error('NO_MESSAGE_KEY');
+      const fileKey = unwrapFileKeyWithMessageKey(msgKey, message.media_key_enc ?? '', message.media_iv ?? '');
       if (!fileKey) throw new Error('NO_FILE_KEY');
 
       const plain = decryptFile(fileKey, ciphertext, message.media_iv ?? '');

@@ -2,15 +2,23 @@ import { supabase } from '@/infrastructure/supabase/client';
 import type { ConversationSummary, Message, MessageMediaType } from '@/infrastructure/supabase/types';
 
 export const MESSAGES_PAGE_SIZE = 40;
+/** Taille maximale d'un média (octets) — évite les buffers mémoires démesurés. */
+export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 
 export interface SendMessageInput {
   missionId: string;
-  /** Texte en clair — utilisé uniquement en mode legacy (aucun client ne l'envoie plus). */
-  body?: string | null;
+  /** Id généré par le client (uuid v4) — idempotence + replay + AAD. */
+  clientMessageId: string;
+  cryptoVersion: number;
   /** Base64 du ciphertext AES-256-GCM du texte. */
   bodyCiphertext?: string | null;
   /** Base64 du nonce du chiffrement du texte. */
   bodyIv?: string | null;
+  /** Base64 de la clé publique éphémère par message (v2). */
+  senderEphPub?: string | null;
+  /** Enveloppe de relecture de la clé de message (v2, expéditeur). */
+  senderKeyWrap?: string | null;
+  senderKeyIv?: string | null;
   replyToId?: string | null;
   mediaType?: MessageMediaType | null;
   /** Chemin objet Storage (jamais d'URL publique). */
@@ -18,16 +26,19 @@ export interface SendMessageInput {
   mediaName?: string | null;
   mediaSize?: number | null;
   voiceDuration?: number | null;
-  /** Enveloppe AES-GCM (avec la clé de conversation) de la clé du fichier. */
+  /** Enveloppe AES-GCM (avec la clé de MESSAGE) de la clé du fichier. */
   mediaKeyEnc?: string | null;
   mediaIv?: string | null;
 }
 
 export interface EditMessageInput {
   messageId: string;
-  body?: string | null;
   bodyCiphertext?: string | null;
   bodyIv?: string | null;
+  cryptoVersion?: number;
+  senderEphPub?: string | null;
+  senderKeyWrap?: string | null;
+  senderKeyIv?: string | null;
 }
 
 export async function listConversations(): Promise<ConversationSummary[]> {
@@ -81,10 +92,14 @@ export function searchMessagesLocally(messages: Message[], query: string): Messa
 
 export async function sendMessage(input: SendMessageInput): Promise<Message | null> {
   const { data, error } = await supabase.rpc('send_message', {
+    p_client_message_id: input.clientMessageId,
     p_mission_id: input.missionId,
-    p_body: input.body ?? null,
     p_body_ciphertext: input.bodyCiphertext ?? null,
     p_body_iv: input.bodyIv ?? null,
+    p_crypto_version: input.cryptoVersion,
+    p_sender_eph_pub: input.senderEphPub ?? null,
+    p_sender_key_wrap: input.senderKeyWrap ?? null,
+    p_sender_key_iv: input.senderKeyIv ?? null,
     p_reply_to_id: input.replyToId ?? null,
     p_media_type: input.mediaType ?? null,
     p_media_url: input.mediaUrl ?? null,
@@ -101,9 +116,12 @@ export async function sendMessage(input: SendMessageInput): Promise<Message | nu
 export async function editMessage(input: EditMessageInput): Promise<Message | null> {
   const { data, error } = await supabase.rpc('edit_message', {
     p_message_id: input.messageId,
-    p_body: input.body ?? null,
     p_body_ciphertext: input.bodyCiphertext ?? null,
     p_body_iv: input.bodyIv ?? null,
+    p_crypto_version: input.cryptoVersion ?? 2,
+    p_sender_eph_pub: input.senderEphPub ?? null,
+    p_sender_key_wrap: input.senderKeyWrap ?? null,
+    p_sender_key_iv: input.senderKeyIv ?? null,
   });
   if (error) throw error;
   return (data as Message | null) ?? null;
@@ -148,7 +166,13 @@ export async function setConversationMuted(missionId: string, muted = true): Pro
   if (error) throw error;
 }
 
-// --- Clés publiques E2EE ---
+// --- Clés E2EE v2 ---
+
+export interface MissionSessionKeys {
+  user_id: string;
+  identity_key: string | null;
+  session_key: string | null;
+}
 
 export interface MissionPublicKey {
   user_id: string;
@@ -159,6 +183,20 @@ export async function getMissionPubkeys(missionId: string): Promise<MissionPubli
   const { data, error } = await supabase.rpc('get_mission_pubkeys', { p_mission_id: missionId });
   if (error) throw error;
   return (data ?? []) as MissionPublicKey[];
+}
+
+export async function getMissionSessionKeys(missionId: string): Promise<MissionSessionKeys[]> {
+  const { data, error } = await supabase.rpc('get_mission_session_keys', { p_mission_id: missionId });
+  if (error) throw error;
+  return (data ?? []) as MissionSessionKeys[];
+}
+
+export async function setMissionSessionKey(missionId: string, sessionPub: string): Promise<void> {
+  const { error } = await supabase.rpc('set_mission_session_key', {
+    p_mission_id: missionId,
+    p_session_pub: sessionPub,
+  });
+  if (error) throw error;
 }
 
 export async function setPublicKey(publicKey: string): Promise<void> {
@@ -190,6 +228,10 @@ export async function uploadMessageMedia(
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) throw new Error('AUTH_REQUIRED');
+
+  if (ciphertext.length > MAX_MEDIA_BYTES) {
+    throw new Error('MEDIA_TOO_LARGE');
+  }
 
   const ext = fileName.includes('.') ? fileName.split('.').pop() : 'bin';
   const safe = sanitizeName(fileName) || `fichier.${ext}`;

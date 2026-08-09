@@ -23,6 +23,7 @@ export interface Profile {
   avatar_url: string | null;
   role: Role;
   public_key: string | null;
+  public_key_changed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -150,10 +151,17 @@ export interface Message {
   sender_id: string;
   /** Texte en clair — NULL pour les messages chiffrés (E2EE). */
   body: string | null;
-  /** Base64 du ciphertext AES-256-GCM du texte (E2EE). */
+  /** Base64 du ciphertext AES-256-GCM du texte (E2EE v1/v2). */
   body_ciphertext: string | null;
   /** Base64 du nonce du chiffrement du texte (E2EE). */
   body_iv: string | null;
+  /** Version du protocole de chiffrement : 1 = legacy (clé de conversation), 2 = v2. */
+  crypto_version: number;
+  /** Base64 de la clé publique éphémère par message (v2). */
+  sender_eph_pub: string | null;
+  /** Enveloppe de relecture de la clé de message (v2, expéditeur). */
+  sender_key_wrap: string | null;
+  sender_key_iv: string | null;
   read_at: string | null;
   created_at: string;
   reply_to_id: string | null;
@@ -167,7 +175,7 @@ export interface Message {
   media_name: string | null;
   media_size: number | null;
   voice_duration: number | null;
-  /** Enveloppe (AES-GCM avec la clé de conversation) de la clé du fichier. */
+  /** Enveloppe (AES-GCM avec la clé de MESSAGE v2) de la clé du fichier. */
   media_key_enc: string | null;
   media_iv: string | null;
   reply_to?: Message | null;
@@ -192,6 +200,8 @@ export interface ConversationSummary {
   other_name: string | null;
   /** Clé publique X25519 de l'autre participant (E2EE). */
   other_public_key: string | null;
+  /** Clé publique de session éphémère de l'autre participant (E2EE v2). */
+  other_session_key: string | null;
   pickup_address: string | null;
   dropoff_address: string | null;
   quoted_amount: number | null;
@@ -202,6 +212,10 @@ export interface ConversationSummary {
   /** Aperçu chiffré (base64) à déchiffrer localement (E2EE). */
   last_message_body_ciphertext: string | null;
   last_message_body_iv: string | null;
+  last_message_crypto_version: number | null;
+  last_message_eph_pub: string | null;
+  last_message_sender_key_wrap: string | null;
+  last_message_sender_key_iv: string | null;
   last_message_media_type: string | null;
   last_message_at: string | null;
   last_message_sender_id: string | null;

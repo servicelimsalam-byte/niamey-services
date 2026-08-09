@@ -6,11 +6,13 @@ import {
   editMessage,
   getMessages,
   getMissionPubkeys,
+  getMissionSessionKeys,
   listConversations,
   markConversationRead,
   searchMessagesLocally,
   sendMessage,
   setConversationMuted,
+  setMissionSessionKey,
   setPublicKey,
 } from '../messaging.service';
 
@@ -46,22 +48,31 @@ describe('messaging service RPCs', () => {
     });
   });
 
-  test('sendMessage sends an encrypted text message (E2EE)', async () => {
+  test('sendMessage sends an encrypted text message (E2EE v2)', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({
       data: { id: 'msg-2', body_ciphertext: 'abc', body_iv: 'def' },
       error: null,
     });
     await sendMessage({
       missionId: 'm-1',
+      clientMessageId: 'c0de0000-0000-4000-8000-000000000001',
+      cryptoVersion: 2,
       bodyCiphertext: 'abc',
       bodyIv: 'def',
+      senderEphPub: 'eph',
+      senderKeyWrap: 'wrap',
+      senderKeyIv: 'wiv',
       replyToId: 'msg-1',
     });
     expect(mockSupabase.rpc).toHaveBeenCalledWith('send_message', {
+      p_client_message_id: 'c0de0000-0000-4000-8000-000000000001',
       p_mission_id: 'm-1',
-      p_body: null,
       p_body_ciphertext: 'abc',
       p_body_iv: 'def',
+      p_crypto_version: 2,
+      p_sender_eph_pub: 'eph',
+      p_sender_key_wrap: 'wrap',
+      p_sender_key_iv: 'wiv',
       p_reply_to_id: 'msg-1',
       p_media_type: null,
       p_media_url: null,
@@ -77,8 +88,13 @@ describe('messaging service RPCs', () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-3' }, error: null });
     await sendMessage({
       missionId: 'm-1',
+      clientMessageId: 'c0de0000-0000-4000-8000-000000000002',
+      cryptoVersion: 2,
       bodyCiphertext: null,
       bodyIv: null,
+      senderEphPub: 'eph2',
+      senderKeyWrap: 'wrap2',
+      senderKeyIv: 'wiv2',
       mediaType: 'voice',
       mediaUrl: 'm-1/uuid.enc',
       mediaName: 'voice.m4a',
@@ -88,10 +104,14 @@ describe('messaging service RPCs', () => {
       mediaIv: 'iv',
     });
     expect(mockSupabase.rpc).toHaveBeenCalledWith('send_message', {
+      p_client_message_id: 'c0de0000-0000-4000-8000-000000000002',
       p_mission_id: 'm-1',
-      p_body: null,
       p_body_ciphertext: null,
       p_body_iv: null,
+      p_crypto_version: 2,
+      p_sender_eph_pub: 'eph2',
+      p_sender_key_wrap: 'wrap2',
+      p_sender_key_iv: 'wiv2',
       p_reply_to_id: null,
       p_media_type: 'voice',
       p_media_url: 'm-1/uuid.enc',
@@ -103,14 +123,17 @@ describe('messaging service RPCs', () => {
     });
   });
 
-  test('editMessage sends encrypted body (new signature)', async () => {
+  test('editMessage sends encrypted body (E2EE v2)', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: { id: 'msg-1', body_ciphertext: 'x', body_iv: 'y' }, error: null });
-    await editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y' });
+    await editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y', cryptoVersion: 2 });
     expect(mockSupabase.rpc).toHaveBeenCalledWith('edit_message', {
       p_message_id: 'msg-1',
-      p_body: null,
       p_body_ciphertext: 'x',
       p_body_iv: 'y',
+      p_crypto_version: 2,
+      p_sender_eph_pub: null,
+      p_sender_key_wrap: null,
+      p_sender_key_iv: null,
     });
   });
 
@@ -175,8 +198,28 @@ describe('messaging service RPCs', () => {
 
   test('RPC errors are propagated', async () => {
     mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: new Error('EDIT_WINDOW_EXPIRED') });
-    await expect(editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y' })).rejects.toThrow(
+    await expect(editMessage({ messageId: 'msg-1', bodyCiphertext: 'x', bodyIv: 'y', cryptoVersion: 2 })).rejects.toThrow(
       'EDIT_WINDOW_EXPIRED',
     );
+  });
+
+  test('getMissionSessionKeys returns identity + session keys', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({
+      data: [{ user_id: 'u1', identity_key: 'id1', session_key: 'ses1' }],
+      error: null,
+    });
+    await expect(getMissionSessionKeys('m-1')).resolves.toEqual([
+      { user_id: 'u1', identity_key: 'id1', session_key: 'ses1' },
+    ]);
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('get_mission_session_keys', { p_mission_id: 'm-1' });
+  });
+
+  test('setMissionSessionKey publishes the ephemeral session key', async () => {
+    mockSupabase.rpc.mockResolvedValueOnce({ data: null, error: null });
+    await setMissionSessionKey('m-1', 'SESKEY');
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('set_mission_session_key', {
+      p_mission_id: 'm-1',
+      p_session_pub: 'SESKEY',
+    });
   });
 });

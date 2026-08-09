@@ -23,7 +23,7 @@ const URL_RE = /https?:\/\/[^\s<>"']+/g;
 type Tab = 'photos' | 'documents' | 'audio' | 'links';
 
 /** Cellule photo : déchiffrée à la demande, mise en cache mémoire. */
-function DecryptedPhotoCell({ message, convKey }: { message: Message; convKey: Uint8Array | null }) {
+function DecryptedPhotoCell({ message, msgKey }: { message: Message; msgKey: Uint8Array | null }) {
   const [uri, setUri] = useState<string | null>(() => {
     const cached = getCachedMedia(message.id);
     return cached?.status === 'ready' ? cached.uri : null;
@@ -34,13 +34,13 @@ function DecryptedPhotoCell({ message, convKey }: { message: Message; convKey: U
     // le média n'est pas déjà prêt (setState uniquement en callback async).
     if (getCachedMedia(message.id)?.status === 'ready') return;
     let mounted = true;
-    loadDecryptedMedia(message, convKey).then((e) => {
+    loadDecryptedMedia(message, msgKey).then((e) => {
       if (mounted && e.status === 'ready') setUri(e.uri);
     });
     return () => {
       mounted = false;
     };
-  }, [message, convKey]);
+  }, [message, msgKey]);
 
   return (
     <View style={styles.photoCell}>
@@ -71,7 +71,7 @@ export default function MediaGalleryScreen() {
       : mission.provider_id;
   }, [mission, myId]);
   const crypto = useConversationCrypto(missionId, myId, otherUserId);
-  const decrypted = useDecryptedMessages(messages.allMessages ?? [], crypto.convKey);
+  const decrypted = useDecryptedMessages(messages.allMessages ?? [], crypto);
 
   const [tab, setTab] = useState<Tab>('photos');
 
@@ -163,7 +163,7 @@ export default function MediaGalleryScreen() {
               accessibilityLabel={`Photo du ${timeAgo(item.created_at)}`}
               style={({ pressed }) => [styles.photoCell, pressed && { opacity: 0.7 }]}
             >
-              <DecryptedPhotoCell message={item} convKey={crypto.convKey} />
+              <DecryptedPhotoCell message={item} msgKey={item.msgKey} />
             </Pressable>
           )}
           contentContainerStyle={styles.listContent}
@@ -214,7 +214,7 @@ export default function MediaGalleryScreen() {
                 </AppText>
               </View>
               <View style={styles.playerWrap}>
-                <MessageMedia message={item} convKey={crypto.convKey} mine={item.sender_id === myId} />
+                <MessageMedia message={item} msgKey={item.msgKey} mine={item.sender_id === myId} />
               </View>
             </View>
           )}

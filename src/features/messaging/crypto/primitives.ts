@@ -3,12 +3,12 @@
  *
  * Référence : docs/security/messaging-encryption.md
  *
- * Aucune cryptographie maison : X25519, HKDF-SHA256 et AES-256-GCM proviennent
- * des bibliothèques auditées `@noble/*` (versions 1.x, modules CJS+ESM
- * compatibles Expo SDK 56 et Jest). L'aléa provient du CSPRNG système via
- * `expo-crypto`.
+ * Aucune cryptographie maison : X25519, HKDF-SHA256, AES-256-GCM et SHA-256
+ * proviennent des bibliothèques auditées `@noble/*` (versions 1.x, modules
+ * CJS+ESM compatibles Expo SDK 56 et Jest). L'aléa provient du CSPRNG système
+ * via `expo-crypto` (y compris les UUID v4 pour l'idempotence des messages).
  */
-import { getRandomBytesAsync } from 'expo-crypto';
+import * as Crypto from 'expo-crypto';
 import { gcm } from '@noble/ciphers/aes';
 import { x25519 } from '@noble/curves/ed25519';
 import { hkdf } from '@noble/hashes/hkdf';
@@ -23,7 +23,12 @@ export const IDENTITY_INFO = 'niamey-services-e2ee-v1';
 // ---------------------------------------------------------------------------
 
 export async function randomBytes(length: number): Promise<Uint8Array> {
-  return new Uint8Array(await getRandomBytesAsync(length));
+  return new Uint8Array(await Crypto.getRandomBytesAsync(length));
+}
+
+/** UUID v4 (identifiant de message généré par le client — idempotence/replay). */
+export function randomUUID(): string {
+  return Crypto.randomUUID();
 }
 
 // ---------------------------------------------------------------------------
@@ -50,6 +55,39 @@ export function deriveSharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8A
 }
 
 // ---------------------------------------------------------------------------
+// SHA-256 (fingerprints, sel des dérivations)
+// ---------------------------------------------------------------------------
+
+export function sha256Bytes(data: Uint8Array): Uint8Array {
+  return sha256(data);
+}
+
+/**
+ * Fingerprint hexadécimal d'une clé publique (30 octets) — regroupé par 4
+ * pour une comparaison visuelle aisée. Déterministe : identique sur les deux
+ * appareils pour la même clé.
+ */
+export function fingerprintOf(publicKey: Uint8Array): string {
+  const digest = sha256(publicKey).slice(0, 30);
+  const hex = bytesToHex(digest);
+  return hex.match(/.{1,4}/g)?.join(' ') ?? hex;
+}
+
+/**
+ * « Safety number » : déterministe des deux côtés (mêmes deux clés publiques
+ * triées) → comparaison vocale/visuelle fiable, indépendante de l'ordre.
+ */
+export function safetyNumber(a: Uint8Array, b: Uint8Array): string {
+  const ha = bytesToHex(a);
+  const hb = bytesToHex(b);
+  const [lo, hi] = ha <= hb ? [a, b] : [b, a];
+  const joined = new Uint8Array(lo.length + hi.length);
+  joined.set(lo, 0);
+  joined.set(hi, lo.length);
+  return fingerprintOf(joined);
+}
+
+// ---------------------------------------------------------------------------
 // HKDF-SHA256
 // ---------------------------------------------------------------------------
 
@@ -59,17 +97,49 @@ export function deriveConversationKey(sharedSecret: Uint8Array, missionId: strin
   return hkdf(sha256, sharedSecret, salt, new TextEncoder().encode(IDENTITY_INFO), KEY_LENGTH);
 }
 
-// ---------------------------------------------------------------------------
-// AES-256-GCM
-// ---------------------------------------------------------------------------
-
-export function encryptBytes(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array): Uint8Array {
-  return gcm(key, nonce).encrypt(plaintext);
+/**
+ * Dérivation par message (protocole v2 — X3DH-lite) :
+ *   ikm = shared_secret_eph_session ∥ shared_secret_identity_session
+ *   salt = SHA256(mission_id)
+ *   info = "niamey-services-e2ee-v2|<sender_id>|<message_id>|<version>"
+ */
+export function deriveMessageKey(
+  shared1: Uint8Array,
+  shared2: Uint8Array,
+  missionId: string,
+  senderId: string,
+  messageId: string,
+  version: number,
+): Uint8Array {
+  const ikm = new Uint8Array(shared1.length + shared2.length);
+  ikm.set(shared1, 0);
+  ikm.set(shared2, shared1.length);
+  const salt = sha256(new TextEncoder().encode(missionId));
+  const info = new TextEncoder().encode(`niamey-services-e2ee-v2|${senderId}|${messageId}|${version}`);
+  return hkdf(sha256, ikm, salt, info, KEY_LENGTH);
 }
 
-/** Lève une erreur si le tag d'authentification est invalide (altération). */
-export function decryptBytes(key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array): Uint8Array {
-  return gcm(key, nonce).decrypt(ciphertext);
+// ---------------------------------------------------------------------------
+// AES-256-GCM (avec AAD : liaison cryptographique au contexte)
+// ---------------------------------------------------------------------------
+
+export function encryptBytes(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Uint8Array {
+  return gcm(key, nonce, aad).encrypt(plaintext);
+}
+
+/** Lève une erreur si le tag d'authentification est invalide (altération/AAD). */
+export function decryptBytes(key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array, aad?: Uint8Array): Uint8Array {
+  return gcm(key, nonce, aad).decrypt(ciphertext);
+}
+
+/** AAD canonique du protocole v2 : lie le ciphertext à (version, mission, message, expéditeur). */
+export function buildAad(
+  version: number,
+  missionId: string,
+  messageId: string,
+  senderId: string,
+): Uint8Array {
+  return new TextEncoder().encode(`ns-e2ee-v2|${version}|${missionId}|${messageId}|${senderId}`);
 }
 
 // ---------------------------------------------------------------------------

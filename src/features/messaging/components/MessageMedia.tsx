@@ -113,11 +113,11 @@ function MediaError({ mine, onRetry }: { mine: boolean; onRetry: () => void }) {
 
 export const MessageMedia = memo(function MessageMedia({
   message,
-  convKey,
+  msgKey,
   mine,
 }: {
   message: Message;
-  convKey: Uint8Array | null;
+  msgKey: Uint8Array | null;
   mine: boolean;
 }) {
   const [entry, setEntry] = useState<MediaCacheEntry | undefined>(() => getCachedMedia(message.id));
@@ -126,10 +126,10 @@ export const MessageMedia = memo(function MessageMedia({
     // Invalide le cache d'abord : un échec mis en cache ne doit pas être
     // rejoué indéfiniment par le bouton « Réessayer ».
     setEntry({ status: 'loading' });
-    retryDecryptedMedia(message, convKey)
+    retryDecryptedMedia(message, msgKey)
       .then(setEntry)
       .catch(() => setEntry({ status: 'error' }));
-  }, [message, convKey]);
+  }, [message, msgKey]);
 
   useEffect(() => {
     let mounted = true;
@@ -137,7 +137,7 @@ export const MessageMedia = memo(function MessageMedia({
     // le média n'est pas déjà prêt (setState uniquement en callback async).
     const cached = getCachedMedia(message.id);
     if (cached && cached.status !== 'loading') return;
-    loadDecryptedMedia(message, convKey)
+    loadDecryptedMedia(message, msgKey)
       .then((e) => {
         if (mounted) setEntry(e);
       })
@@ -147,7 +147,7 @@ export const MessageMedia = memo(function MessageMedia({
     return () => {
       mounted = false;
     };
-  }, [message, convKey]);
+  }, [message, msgKey]);
 
   if (entry?.status === 'loading') return <LoadingMedia mine={mine} />;
   if (entry?.status === 'error') return <MediaError mine={mine} onRetry={reload} />;

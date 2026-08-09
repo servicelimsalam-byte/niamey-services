@@ -7,10 +7,16 @@ import type { DecryptedMessage } from './useDecryptedMessages';
 
 export const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
-/** Fenêtre d'édition : 15 minutes après l'envoi (double protection serveur). */
+/**
+ * Fenêtre d'édition : 15 minutes après l'envoi (double protection serveur).
+ * Les messages avec média ne sont pas modifiables : la clé de fichier est
+ * enveloppée avec la clé de message — la faire tourner casserait le
+ * déchiffrement du média côté destinataire (le serveur refuse aussi).
+ */
 export function canEditMessage(m: Message, myId: string | null): boolean {
   return (
     m.sender_id === myId &&
+    m.media_type == null &&
     !m.deleted_for_all &&
     m.deleted_at == null &&
     Date.now() - new Date(m.created_at).getTime() < EDIT_WINDOW_MS
