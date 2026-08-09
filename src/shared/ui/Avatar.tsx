@@ -1,3 +1,5 @@
+import { Image } from 'expo-image';
+import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { AppText } from './AppText';
 import { initials } from '../lib/format';
@@ -11,13 +13,31 @@ function hash(s: string): number {
 
 export function Avatar({
   name,
+  uri,
   size = 48,
 }: {
   name?: string | null;
+  /** Photo de profil réelle (expo-image) — initiales en fallback. */
+  uri?: string | null;
   size?: number;
 }) {
+  const [failed, setFailed] = useState(false);
   const text = initials(name);
   const bg = avatarPalette[hash(name ?? text) % avatarPalette.length];
+
+  if (uri && !failed) {
+    return (
+      <Image
+        accessibilityLabel={name ? `Avatar de ${name}` : 'Avatar'}
+        source={{ uri }}
+        style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: bg }}
+        contentFit="cover"
+        transition={150}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
   return (
     <View
       accessibilityRole="image"

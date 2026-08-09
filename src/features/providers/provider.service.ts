@@ -38,6 +38,9 @@ export async function setAvailability(available: boolean): Promise<void> {
 export async function updateProviderInfo(input: {
   vehicle_type?: string | null;
   service_radius_km?: number | null;
+  bio?: string | null;
+  location?: string | null;
+  cover_url?: string | null;
 }): Promise<void> {
   const {
     data: { user },

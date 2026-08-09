@@ -23,6 +23,7 @@ const LINKS: { href: Href; label: string; icon: IconName; danger?: boolean }[] =
   { href: '/admin/disputes', label: 'Litiges', icon: 'Scale', danger: true },
   { href: '/admin/support', label: 'Support', icon: 'LifeBuoy' },
   { href: '/admin/notifications', label: 'Notifications', icon: 'Megaphone' },
+  { href: '/admin/content', label: 'Contenu', icon: 'Flag' },
   { href: '/admin/audit', label: 'Audit', icon: 'ShieldCheck' },
   { href: '/admin/analytics', label: 'Analytics', icon: 'ChartColumn' },
   { href: '/admin/branding', label: 'Identité & thème', icon: 'Palette' },

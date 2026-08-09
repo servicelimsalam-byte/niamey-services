@@ -10,6 +10,9 @@ export type SupabaseMock = {
   functions: { invoke: jest.Mock };
   channel: jest.Mock;
   removeChannel: jest.Mock;
+  storage: {
+    from: jest.Mock;
+  };
   __setChain: (result: { data: unknown; error: unknown }) => void;
 };
 
@@ -58,6 +61,14 @@ export function buildSupabaseMock(): SupabaseMock {
       })),
     })),
     removeChannel: jest.fn(),
+    storage: {
+      from: jest.fn(() => ({
+        upload: jest.fn().mockResolvedValue({ data: { path: 'user-1/x.jpg' }, error: null }),
+        getPublicUrl: jest
+          .fn()
+          .mockReturnValue({ data: { publicUrl: 'https://cdn.supabase.co/post-media/user-1/x.jpg' } }),
+      })),
+    },
     __setChain: (result) => {
       current = result;
     },

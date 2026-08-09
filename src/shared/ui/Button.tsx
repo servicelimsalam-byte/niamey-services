@@ -1,4 +1,4 @@
-import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import { AppText } from './AppText';
 import { Icon, type IconName } from './Icon';
 import { colors, radius, spacing } from '../theme/tokens';
@@ -17,6 +17,7 @@ export function Button({
   loading = false,
   disabled = false,
   icon,
+  style,
 }: {
   title: string;
   onPress: () => void;
@@ -25,6 +26,7 @@ export function Button({
   loading?: boolean;
   disabled?: boolean;
   icon?: IconName;
+  style?: StyleProp<ViewStyle>;
 }) {
   const filled =
     variant === 'primary' || variant === 'danger' || variant === 'success';
@@ -57,6 +59,7 @@ export function Button({
           opacity: inactive ? 0.5 : 1,
         },
         pressed && !inactive && styles.pressed,
+        style,
       ]}
     >
       {loading ? (

@@ -10,6 +10,16 @@ const client = new QueryClient({
   defaultOptions: { queries: { retry: 2, staleTime: 30000 } },
 });
 
+/** Routes internes de l'espace prestataire — la vitrine publique /provider/[id] en est exclue. */
+const PRIVATE_PROVIDER_ROUTES = new Set([
+  'index',
+  'jobs',
+  'earnings',
+  'availability',
+  'profile',
+  'support',
+]);
+
 function AppHydrator({ children }: { children: React.ReactNode }) {
   useHydrateConfig();
   return <>{children}</>;
@@ -32,7 +42,14 @@ function RoleGuard({ children }: { children: React.ReactNode }) {
   const first = segments[0];
 
   if (first === 'admin' && role !== 'admin') return <Redirect href="/(tabs)" />;
-  if (first === 'provider' && role !== 'provider') return <Redirect href="/(tabs)" />;
+  if (first === 'provider' && role !== 'provider') {
+    // /provider/[id] est la VITRINE PUBLIQUE d'un prestataire (consultable par
+    // tous, depuis la recherche/l'accueil). Seules les routes privées de
+    // l'espace prestataire (jobs, earnings, availability, profile, support…)
+    // restent réservées au rôle provider.
+    const second = segments[1];
+    if (!second || PRIVATE_PROVIDER_ROUTES.has(second)) return <Redirect href="/(tabs)" />;
+  }
 
   return <>{children}</>;
 }

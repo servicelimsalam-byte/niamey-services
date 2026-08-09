@@ -458,3 +458,126 @@ export interface UserSettings {
   theme_mode: 'light' | 'dark' | 'system';
   updated_at: string;
 }
+
+// --- Domaine découverte (plateforme nationale) ---
+
+export type PostKind = 'post' | 'work' | 'before_after' | 'product' | 'offer';
+export type PostStatus = 'published' | 'hidden' | 'draft';
+
+export interface Post {
+  id: string;
+  author_id: string;
+  kind: PostKind;
+  title: string | null;
+  body: string;
+  media_url: string | null;
+  service_id: string | null;
+  location: string | null;
+  status: PostStatus;
+  like_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Élément du feed (RPC `list_feed`) — auteur + état du like, prêt à afficher. */
+export interface FeedPost {
+  id: string;
+  kind: PostKind;
+  title: string | null;
+  body: string;
+  media_url: string | null;
+  location: string | null;
+  created_at: string;
+  like_count: number;
+  liked: boolean;
+  author_id: string;
+  author_name: string;
+  author_avatar: string | null;
+  author_verified: boolean;
+  service_name: string | null;
+}
+
+export interface MyPost extends Post {
+  liked: boolean;
+}
+
+export interface TopProvider {
+  id: string;
+  full_name: string;
+  avatar_url: string | null;
+  location: string | null;
+  rating: number;
+  completed_jobs: number;
+  verified: boolean;
+  available: boolean;
+}
+
+export interface PublicProviderProfile {
+  id: string;
+  full_name: string;
+  avatar_url: string | null;
+  created_at: string;
+  is_provider: boolean;
+  provider: {
+    status: ProviderStatus;
+    verified: boolean;
+    rating: number;
+    completed_jobs: number;
+    available: boolean;
+    vehicle_type: string | null;
+    service_radius_km: number | null;
+    bio: string | null;
+    location: string | null;
+    cover_url: string | null;
+  } | null;
+  counts: { posts: number; favorites: number; reviews: number };
+  favorited: boolean;
+}
+
+export interface PublicProviderReview {
+  author_name: string;
+  rating: number;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface ProviderPost {
+  id: string;
+  kind: PostKind;
+  title: string | null;
+  body: string;
+  media_url: string | null;
+  like_count: number;
+  created_at: string;
+}
+
+export type PlatformSearchKind = 'provider' | 'service' | 'post';
+
+export interface PlatformSearchResult {
+  kind: PlatformSearchKind;
+  id: string;
+  title: string;
+  subtitle: string;
+  meta: {
+    avatar_url?: string | null;
+    rating?: number;
+    completed_jobs?: number;
+    verified?: boolean;
+    location?: string | null;
+    slug?: string;
+    base_price?: number;
+    media_url?: string | null;
+    created_at?: string;
+    author_name?: string;
+  };
+}
+
+export interface FavoriteProvider {
+  provider_id: string;
+  full_name: string;
+  avatar_url: string | null;
+  location: string | null;
+  rating: number;
+  verified: boolean;
+  created_at: string;
+}
